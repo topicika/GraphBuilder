@@ -1,0 +1,424 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>Gráf építő</title>
+<style>
+  body { margin:0; }
+  canvas { border:1px solid #000; cursor: crosshair; display:block; }
+  #coordDisplay {
+    position: fixed;
+    background: rgba(255,255,255,0.95);
+    border:1px solid #000;
+    padding:3px 6px;
+    font-family: monospace;
+    pointer-events: none;
+    display:none;
+    z-index:1000;
+  }
+  #pointForm { position: fixed; background:#fff; border:1px solid #000; padding:8px; display:none; z-index:1000; max-width:260px; }
+</style>
+</head>
+<body>
+<input type="file" id="imagePath" accept="image/*"><br><br>
+<label>Szint:<input type="number" id="globalLevel" value="0"></label><br>
+<label>1 pixel = <input type="number" id="cmPerPixel" value="0.1" step="0.01"> cm</label><br><br>
+
+<canvas id="canvas"></canvas>
+<button id="exportButton">Letöltés mint Json</button>
+<br>
+<label>Emelet betöltése:</label><br>
+<input type="file" id="importJson" accept=".json"><br><br>
+
+<div id="coordDisplay">X:0, Y:0</div>
+
+<div id="pointForm">
+  <label>Egyéb nevek:<br><input type="text" id="aliasInput"><button id="addAlias">Hozzáadás</button></label>
+  <div id="aliasList"></div><br>
+  <label>ID:<br><input type="text" id="identifier"></label><br>
+  <label>Kereshető:<input type="checkbox" id="targetable"></label><br>
+  <label>Akadálymentes:<input type="checkbox" id="accessible"></label><br>
+  <label>Zárt folyosó:<input type="checkbox" id="closedCorridor"></label><br><br>
+  <button id="savePoint">Mentés</button> <button id="cancelPoint">Mégse</button>
+</div>
+
+<script>
+const canvas = document.getElementById('canvas');
+const context = canvas.getContext('2d');
+const imgInput = document.getElementById('imagePath');
+const coordDisplay = document.getElementById('coordDisplay');
+const pointForm = document.getElementById('pointForm');
+
+let image = new Image();
+let points = [], edges = [];
+let currentAliases = [];
+let currentX = 0, currentY = 0;
+let selectedForConnection = null;
+let hoveredPoint = null;
+let editingPoint = null;
+
+imgInput.addEventListener('change', (event) => {
+  const file = event.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = (ev) => { image.src = ev.target.result; };
+  reader.readAsDataURL(file);
+});
+
+image.onload = () => {
+  canvas.width = image.naturalWidth;
+  canvas.height = image.naturalHeight;
+  canvas.style.width = image.naturalWidth + 'px';
+  canvas.style.height = image.naturalHeight + 'px';
+  draw();
+};
+
+function clientToImagePixel(clientX, clientY) {
+  const rect = canvas.getBoundingClientRect();
+  const scaleX = image.naturalWidth / rect.width;
+  const scaleY = image.naturalHeight / rect.height;
+  const x = (clientX - rect.left) * scaleX;
+  const y = (clientY - rect.top) * scaleY;
+  return {
+    x: Math.max(0, Math.min(image.naturalWidth, Math.round(x))),
+    y: Math.max(0, Math.min(image.naturalHeight, Math.round(y)))
+  };
+}
+
+canvas.addEventListener('mousemove', (event) => {
+  if (!image.src) return;
+  const imagePixel = clientToImagePixel(event.clientX, event.clientY);
+  coordDisplay.textContent = `X: ${imagePixel.x}, Y: ${imagePixel.y}`;
+  let left = event.clientX + 12;
+  let top = event.clientY - 30;
+  if (left + 120 > window.innerWidth) left = window.innerWidth - 130;
+  if (top < 4) top = event.clientY + 12;
+  coordDisplay.style.left = left + 'px';
+  coordDisplay.style.top = top + 'px';
+  coordDisplay.style.display = 'block';
+
+  hoveredPoint = points.find(p => Math.hypot(p.x - imagePixel.x, p.y - imagePixel.y) <= 6) || null;
+  canvas.style.cursor = hoveredPoint ? 'pointer' : 'crosshair';
+});
+
+canvas.addEventListener('mouseleave', () => {
+  coordDisplay.style.display = 'none';
+  hoveredPoint = null;
+});
+
+canvas.addEventListener('click', (event) => {
+  const imagePixel = clientToImagePixel(event.clientX, event.clientY);
+  const imageX = imagePixel.x, imageY = imagePixel.y;
+  let clickedPoint = points.find(point => Math.hypot(point.x - imageX, point.y - imageY) <= 6);
+
+  if (clickedPoint) {
+    if (selectedForConnection && selectedForConnection !== clickedPoint.identifier) {
+      const firstPoint = selectedForConnection;
+      const secondPoint = clickedPoint.identifier;
+
+      const exists = edges.some(([x, y]) =>
+        (x === firstPoint && y === secondPoint) || (x === secondPoint && y === firstPoint)
+      );
+      if (exists) {
+        alert(`Már létezik ék "${firstPoint}" és "${secondPoint}" között!`);
+      } else {
+        edges.push([firstPoint, secondPoint]);
+      }
+      selectedForConnection = null;
+    } else {
+      selectedForConnection = clickedPoint.identifier;
+    }
+    draw();
+    return;
+  }
+
+  startForm(imageX, imageY, null, event.clientX, event.clientY);
+});
+
+canvas.addEventListener('mousedown', (event) => {
+  if (event.button === 1 && hoveredPoint) {
+    event.preventDefault();
+    openEditForm(hoveredPoint, event.clientX, event.clientY);
+  }
+});
+
+window.addEventListener('keydown', (event) => {
+  if (event.key.toLowerCase() === 'e' && hoveredPoint) {
+    event.preventDefault();
+    const rectangle = canvas.getBoundingClientRect();
+    const pixelX = hoveredPoint.x * (rectangle.width / image.naturalWidth) + rectangle.left;
+    const pixelY = hoveredPoint.y * (rectangle.height / image.naturalHeight) + rectangle.top;
+    openEditForm(hoveredPoint, pixelX, pixelY);
+  }
+});
+
+canvas.addEventListener('contextmenu', (event) => {
+  event.preventDefault();
+  const pixel = clientToImagePixel(event.clientX, event.clientY);
+  const pixelX = pixel.x, pixelY = pixel.y;
+  let clickedPoint = points.find(point => Math.hypot(point.x - pixelX, point.y - pixelY) <= 6);
+  if (clickedPoint) {
+    if (confirm(`Törlöd a(z) ${clickedPoint.identifier} pontot és az éleit?`)) {
+      points = points.filter(point => point.identifier !== clickedPoint.identifier);
+      edges = edges.filter(([sourceId, goalId]) => sourceId !== clickedPoint.identifier && goalId !== clickedPoint.identifier);
+      draw();
+    }
+    return;
+  }
+  for (let i = 0; i < edges.length; i++) {
+    const [source_id, goal_id] = edges[i];
+    const sourcePoint = points.find(point => point.identifier === source_id);
+    const goalPoint = points.find(point => point.identifier === goal_id);
+    if (!sourcePoint || !goalPoint) continue;
+    let distance = pointToLineDistance(pixelX, pixelY, sourcePoint.x, sourcePoint.y, goalPoint.x, goalPoint.y);
+    if (distance <= 5) {
+      if (confirm(`Törlöd az éleket ${source_id} és ${goal_id} között?`)) {
+        edges.splice(i, 1);
+        draw();
+      }
+      return;
+    }
+  }
+});
+
+function startForm(x, y, point = null, clientX = 0, clientY = 0) {
+  editingPoint = point;
+  currentX = x;
+  currentY = y;
+  currentAliases = point ? [...(point.aliases || [])] : [];
+  document.getElementById('aliasList').innerHTML = '';
+  document.getElementById('aliasInput').value = '';
+  document.getElementById('identifier').value = point ? (point.identifier || '') : '';
+  document.getElementById('targetable').checked = point ? !!point.targetable : false;
+  document.getElementById('accessible').checked = point ? !!point.accessible : true;
+  document.getElementById('closedCorridor').checked = point ? !!point.closedCorridor : false;
+  renderAliases();
+
+  let left = clientX + 10;
+  let top = clientY + 10;
+  const width = 260, height = 260;
+  if (left + width > window.innerWidth) left = window.innerWidth - width - 10;
+  if (top + height > window.innerHeight) top = window.innerHeight - height - 10;
+  pointForm.style.left = left + 'px';
+  pointForm.style.top = top + 'px';
+  pointForm.style.display = 'block';
+}
+
+function openEditForm(point, clientX, clientY) {
+  editingPoint = point;
+  startForm(point.x, point.y, point, clientX, clientY);
+}
+
+document.getElementById('addAlias').onclick = (event) => {
+  event.preventDefault();
+  const alias = document.getElementById('aliasInput').value.trim();
+  if (alias && !currentAliases.includes(alias)) {
+    currentAliases.push(alias);
+    renderAliases();
+  }
+  document.getElementById('aliasInput').value = '';
+};
+
+document.getElementById('savePoint').onclick = () => {
+  const id = document.getElementById('identifier').value.trim();
+  if (!id) {
+    alert("Adj meg egy id-t!");
+    return;
+  }
+
+  const lowercaseId = id.toLowerCase();
+  const duplicatePoint = points.find(point => (point.identifier || '').toLowerCase() === lowercaseId && point !== editingPoint);
+
+  if (duplicatePoint) {
+    alert(`Egy pont már létetik a(z) "${id}" id-vel!`);
+    return;
+  }
+
+  if (editingPoint) {
+    const oldId = editingPoint.identifier;
+    editingPoint.identifier = id;
+    editingPoint.aliases = [...currentAliases];
+    editingPoint.targetable = document.getElementById('targetable').checked;
+    editingPoint.accessible = document.getElementById('accessible').checked;
+    editingPoint.closedCorridor = document.getElementById('closedCorridor').checked;
+    edges = edges.map(([sourceId, goalId]) => [ sourceId === oldId ? id : sourceId, goalId === oldId ? id : goalId ]);
+    editingPoint = null;
+  } else {
+    points.push({
+      x: currentX, y: currentY,
+      aliases: [...currentAliases],
+      identifier: id,
+      targetable: document.getElementById('targetable').checked,
+      level: parseInt(document.getElementById('globalLevel').value || 0),
+      accessible: document.getElementById('accessible').checked,
+      closedCorridor: document.getElementById('closedCorridor').checked
+    });
+  }
+
+  selectedForConnection = null;
+  pointForm.style.display = 'none';
+  editingPoint = null;
+  draw();
+};
+
+document.getElementById('cancelPoint').onclick = () => { pointForm.style.display = 'none'; editingPoint = null; };
+
+document.getElementById('exportButton').onclick = () => {
+  const uniqueMap = new Map();
+  const cleanedPoints = [];
+  for (const point of points) {
+    const idKey = (point.identifier || '').toLowerCase();
+    if (!uniqueMap.has(idKey)) {
+      uniqueMap.set(idKey, true);
+      cleanedPoints.push(point);
+    }
+  }
+  points = cleanedPoints;
+
+  const scale = parseFloat(document.getElementById('cmPerPixel').value || 1);
+  const edgeObjects = edges.map(([sourceId, goalId]) => {
+    const sourcePoint = points.find(point => point.identifier === sourceId);
+    const goalPoint = points.find(point => point.identifier === goalId);
+    if (!sourcePoint || !goalPoint) return null;
+    return { from:sourceId, to:goalId, distance: parseFloat((Math.hypot(goalPoint.x-sourcePoint.x, goalPoint.y-sourcePoint.y)*scale).toFixed(2)) };
+  }).filter(Boolean);
+
+  const data = { points, edges: edgeObjects };
+  const blob = new Blob([JSON.stringify(data, null, 2)], {type:'application/json'});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'map_graph.json';
+  a.click();
+  URL.revokeObjectURL(url);
+};
+
+document.getElementById('importJson').addEventListener('change', (event) => {
+  const file = event.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = (load) => {
+    try {
+      const data = JSON.parse(load.target.result);
+      if (!data.points || !data.edges) {
+        alert("A JSON nem tartalmaz pontokat vagy éleket.");
+        return;
+      }
+
+      const seen = new Set();
+      const cleanedPoints = [];
+      for (const point of data.points) {
+        const id = (point.identifier || '').toString();
+        const key = id.toLowerCase();
+        if (!seen.has(key) && id !== '') {
+          seen.add(key);
+          cleanedPoints.push(Object.assign({
+            x: point.x || 0,
+            y: point.y || 0,
+            aliases: point.aliases || [],
+            identifier: id,
+            targetable: !!point.targetable,
+            level: typeof point.level === 'number' ? point.level : parseInt(document.getElementById('globalLevel').value || 0),
+            accessible: (typeof point.accessible === 'boolean') ? point.accessible : true,
+            closedCorridor: !!point.closedCorridor
+          }, point));
+        }
+      }
+
+      const rawEdges = data.edges || [];
+      const cleanedEdges = [];
+      for (const rawEdge of rawEdges) {
+        const from = rawEdge.from, to = rawEdge.to;
+        if (!from || !to) continue;
+        if (cleanedPoints.find(point => point.identifier === from) && cleanedPoints.find(point => point.identifier === to)) {
+          const exists = cleanedEdges.some(([sourceId, goalId]) => (sourceId === from && goalId === to) || (sourceId === to && goalId === from));
+          if (!exists) cleanedEdges.push([from, to]);
+        }
+      }
+
+      points = cleanedPoints;
+      edges = cleanedEdges;
+      draw();
+      alert("Sikeres gráf betöltés!");
+    } catch (error) {
+      alert("Sikertelen betöltés: " + error.message);
+    }
+  };
+  reader.readAsText(file);
+});
+
+function renderAliases(){
+  const list = document.getElementById('aliasList');
+  list.innerHTML = '';
+  currentAliases.forEach((value, index) => {
+    const span = document.createElement('span');
+    span.textContent = value + ' ';
+    const deleteButton = document.createElement('button');
+    deleteButton.textContent = 'x';
+    deleteButton.onclick = () => { currentAliases.splice(index, 1); renderAliases(); };
+    span.appendChild(deleteButton);
+    list.appendChild(span);
+  });
+}
+
+function pointToLineDistance(pointX, pointY, startX, startY, endX, endY) {
+  const pointVecX = pointX - startX;
+  const pointVecY = pointY - startY;
+  const segmentVecX = endX - startX;
+  const segmentVecY = endY - startY;
+
+  const dotProduct = pointVecX * segmentVecX + pointVecY * segmentVecY;
+  const segmentLengthSq = segmentVecX * segmentVecX + segmentVecY * segmentVecY;
+
+  let t = segmentLengthSq !== 0 ? dotProduct / segmentLengthSq : -1;
+  let closestX, closestY;
+
+  if (t < 0) {
+    closestX = startX;
+    closestY = startY;
+  } else if (t > 1) {
+    closestX = endX;
+    closestY = endY;
+  } else {
+    closestX = startX + t * segmentVecX;
+    closestY = startY + t * segmentVecY;
+  }
+
+  return Math.hypot(pointX - closestX, pointY - closestY);
+}
+
+
+function draw(){
+  if (!image.src) return;
+  context.clearRect(0, 0, canvas.width, canvas.height);
+  context.drawImage(image, 0, 0, canvas.width, canvas.height);
+  context.strokeStyle = 'red';
+  context.lineWidth = 2;
+  context.fillStyle = 'red';
+  const scale = parseFloat(document.getElementById('cmPerPixel').value || 1);
+  edges.forEach(([sourceId, goalId])=>{
+    const pointSource = points.find(point => point.identifier === sourceId);
+    const pointGoal = points.find(point => point.identifier === goalId);
+    if (!pointSource || !pointGoal) return;
+    context.beginPath();
+    context.moveTo(pointSource.x, pointSource.y);
+    context.lineTo(pointGoal.x, pointGoal.y);
+    context.stroke();
+    const dist = Math.hypot(pointGoal.x - pointSource.x, pointGoal.y - pointSource.y) * scale;
+    context.fillText(dist.toFixed(2), (pointSource.x + pointGoal.x) / 2, (pointSource.y + pointGoal.y) / 2);
+  });
+  points.forEach(point=>{
+    context.beginPath();
+    context.arc(point.x, point.y, 5, 0, Math.PI * 2);
+    context.fillStyle='black';
+    context.fill();
+    context.fillStyle='blue';
+    context.font='12px monospace';
+    context.textAlign='left';
+    context.textBaseline='bottom';
+    context.fillText(`${point.identifier} (${point.x}, ${point.y})`, point.x + 8, point.y - 8);
+  });
+}
+</script>
+</body>
+</html>
