@@ -57,6 +57,7 @@ let selectedForConnection = null;
 let hoveredPoint = null;
 let editingPoint = null;
 
+//Draws an image to a canvas
 imgInput.addEventListener('change', (event) => {
   const file = event.target.files[0];
   if (!file) return;
@@ -73,6 +74,7 @@ image.onload = () => {
   draw();
 };
 
+//Calculates the canvas coordinates
 function clientToImagePixel(clientX, clientY) {
   const rect = canvas.getBoundingClientRect();
   const scaleX = image.naturalWidth / rect.width;
@@ -106,6 +108,7 @@ canvas.addEventListener('mouseleave', () => {
   hoveredPoint = null;
 });
 
+//Creates a form for new point creation or connects two point.
 canvas.addEventListener('click', (event) => {
   const imagePixel = clientToImagePixel(event.clientX, event.clientY);
   const imageX = imagePixel.x, imageY = imagePixel.y;
@@ -135,6 +138,7 @@ canvas.addEventListener('click', (event) => {
   startForm(imageX, imageY, null, event.clientX, event.clientY);
 });
 
+//Creates a form for point editing
 canvas.addEventListener('mousedown', (event) => {
   if (event.button === 1 && hoveredPoint) {
     event.preventDefault();
@@ -142,6 +146,7 @@ canvas.addEventListener('mousedown', (event) => {
   }
 });
 
+//Creates a form for point editing
 window.addEventListener('keydown', (event) => {
   if (event.key.toLowerCase() === 'e' && hoveredPoint) {
     event.preventDefault();
@@ -152,6 +157,7 @@ window.addEventListener('keydown', (event) => {
   }
 });
 
+//Deletes the hovered point and it's edges or deletes the hovered edge.
 canvas.addEventListener('contextmenu', (event) => {
   event.preventDefault();
   const pixel = clientToImagePixel(event.clientX, event.clientY);
@@ -181,6 +187,7 @@ canvas.addEventListener('contextmenu', (event) => {
   }
 });
 
+//Makes an empty, point maker form.
 function startForm(x, y, point = null, clientX = 0, clientY = 0) {
   editingPoint = point;
   currentX = x;
@@ -209,6 +216,7 @@ function openEditForm(point, clientX, clientY) {
   startForm(point.x, point.y, point, clientX, clientY);
 }
 
+
 document.getElementById('addAlias').onclick = (event) => {
   event.preventDefault();
   const alias = document.getElementById('aliasInput').value.trim();
@@ -219,6 +227,7 @@ document.getElementById('addAlias').onclick = (event) => {
   document.getElementById('aliasInput').value = '';
 };
 
+//Saves a point if the identifier is valid
 document.getElementById('savePoint').onclick = () => {
   const id = document.getElementById('identifier').value.trim();
   if (!id) {
@@ -263,6 +272,7 @@ document.getElementById('savePoint').onclick = () => {
 
 document.getElementById('cancelPoint').onclick = () => { pointForm.style.display = 'none'; editingPoint = null; };
 
+//Exports the graph to a JSON file
 document.getElementById('exportButton').onclick = () => {
   const uniqueMap = new Map();
   const cleanedPoints = [];
@@ -293,6 +303,7 @@ document.getElementById('exportButton').onclick = () => {
   URL.revokeObjectURL(url);
 };
 
+//The anonymous method loads in a JSON level file and draws the points and edges to the canvas.
 document.getElementById('importJson').addEventListener('change', (event) => {
   const file = event.target.files[0];
   if (!file) return;
@@ -361,6 +372,7 @@ function renderAliases(){
   });
 }
 
+//Calculates the distance between a segment and a point
 function pointToLineDistance(pointX, pointY, startX, startY, endX, endY) {
   const pointVecX = pointX - startX;
   const pointVecY = pointY - startY;
@@ -387,7 +399,7 @@ function pointToLineDistance(pointX, pointY, startX, startY, endX, endY) {
   return Math.hypot(pointX - closestX, pointY - closestY);
 }
 
-
+//Draws the picture and the nodes and edges
 function draw(){
   if (!image.src) return;
   context.clearRect(0, 0, canvas.width, canvas.height);
